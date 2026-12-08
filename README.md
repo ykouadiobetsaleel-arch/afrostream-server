@@ -50,6 +50,7 @@ Port **4001** (the English simulator server uses 4000 — do not reuse it).
 | GET/POST | `/videos/:id/comments` | GET: —, POST: ✓ | list / add a comment |
 | GET | `/videos/mine` | ✓ creator | my videos (any status) |
 | POST | `/videos` | ✓ approved creator | publish (16:9 or 9:16, free/vip/premiere) — status `pending` |
+| POST | `/videos/upload` | ✓ approved creator | **real video file** (multipart, field `video`, max 100 MB) → Cloudinary → video `pending` (title, description, access; format auto-detected from the video) — 503 `video_storage_not_configured` until the Cloudinary keys are set |
 | GET | `/creators` | — | approved creators |
 | GET | `/creators/:id` | — | creator + approved videos + `followersCount` |
 | GET | `/creators/me` | ✓ | my creator profile + eligibility |
@@ -99,6 +100,39 @@ Local test accounts only — change before any real launch:
 | `awa@afrostream.local` | `Createur1234` | Creator "Awa Cuisine" — "Attiéké poisson braisé", "Sauce graine" |
 
 Seed users follow the creators and like some videos so counts are not zero.
+
+## Video storage — Cloudinary (free plan)
+
+The free Render plan has no persistent disk: a video file left on the
+server would be lost at the next restart. Videos are therefore stored
+on **Cloudinary (free plan, no card)**: 25 credits/month (1 credit =
+1 GB storage OR 1 GB video bandwidth OR 1 000 transformations),
+**100 MB max per video**. Uploads go phone → server (temp file, deleted
+right after) → Cloudinary, signed server-side — the keys never leave
+the server.
+
+Setup (the account owner does this by hand — the keys are never sent
+in chat):
+1. Create a free account at cloudinary.com (email + password, verify
+   the email).
+2. Dashboard → Settings (⚙) → **API Keys**: copy `Cloud name`,
+   `API Key`, `API Secret`.
+3. Render dashboard → service `afrostream-server` → **Environment** →
+   add `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`,
+   `CLOUDINARY_API_SECRET` → **Save changes** (redeploys the service).
+4. In the app: publish a video — it appears as "en attente", the admin
+   approves it, then it plays on the home page.
+
+Local test without an account: `CLOUDINARY_MOCK=true` in `.env` makes
+the server simulate the upload (clearly fake `mock.cloudinary.local`
+URLs, nothing is really sent) so the whole circuit can be tested.
+
+Limits to know (honest): each video max 100 MB — a few minutes in
+720p fit, a long 1080p episode does not (compress first). The 25
+monthly credits are shared between storage, bandwidth and
+transformations: heavy viewing drains them faster. If uploads start
+failing on slow connections, the next step is direct phone → Cloudinary
+upload (signed by the server) instead of going through Render.
 
 ## Deploy (later — NOT done now)
 

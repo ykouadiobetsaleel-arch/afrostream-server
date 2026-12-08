@@ -57,6 +57,7 @@ export type VideoRow = {
   status: string; // 'pending' | 'approved' | 'rejected'
   poster_url: string | null;
   video_url: string | null;
+  cloudinary_public_id: string | null; // id Cloudinary (pour supprimer/regénérer la vidéo)
   duration_sec: number;
   views: number;
   shares: number;
@@ -190,6 +191,7 @@ export async function initDb(): Promise<void> {
       status TEXT NOT NULL DEFAULT 'pending',
       poster_url TEXT,
       video_url TEXT,
+      cloudinary_public_id TEXT,
       duration_sec INTEGER NOT NULL DEFAULT 0,
       views INTEGER NOT NULL DEFAULT 0,
       shares INTEGER NOT NULL DEFAULT 0,
@@ -292,6 +294,12 @@ export async function initDb(): Promise<void> {
       created_at TEXT NOT NULL
     );
   `);
+  // Migration : les bases créées avant la vraie vidéo n'ont pas la colonne
+  // cloudinary_public_id — on l'ajoute sans toucher aux données existantes.
+  const videoColumns = queryAll<{ name: string }>('PRAGMA table_info(videos)', []);
+  if (!videoColumns.some((c) => c.name === 'cloudinary_public_id')) {
+    db.run('ALTER TABLE videos ADD COLUMN cloudinary_public_id TEXT');
+  }
   // Default settings (only when missing).
   run(
     `INSERT OR IGNORE INTO settings (key, value) VALUES
@@ -537,9 +545,9 @@ export function findVideoWithMeta(id: string): VideoWithMeta | undefined {
 export function createVideo(row: VideoRow): void {
   run(
     `INSERT INTO videos (id, creator_id, title, description, format, access, status, poster_url, video_url,
-       duration_sec, views, shares, is_featured, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [row.id, row.creator_id, row.title, row.description, row.format, row.access, row.status, row.poster_url, row.video_url, row.duration_sec, row.views, row.shares, row.is_featured, row.created_at],
+       cloudinary_public_id, duration_sec, views, shares, is_featured, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [row.id, row.creator_id, row.title, row.description, row.format, row.access, row.status, row.poster_url, row.video_url, row.cloudinary_public_id, row.duration_sec, row.views, row.shares, row.is_featured, row.created_at],
   );
 }
 

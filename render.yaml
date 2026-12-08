@@ -22,4 +22,12 @@ services:
         generateValue: true
       - key: DB_PATH
         value: ./data/app.db
+      # Video storage (Cloudinary free plan — set by hand in the dashboard,
+      # never in chat): the server refuses video uploads until these exist.
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
     healthCheckPath: /health

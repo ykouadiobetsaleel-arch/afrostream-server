@@ -145,6 +145,7 @@ export async function seedIfEmpty(): Promise<void> {
         status: 'approved',
         poster_url: null,
         video_url: null,
+        cloudinary_public_id: null,
         duration_sec: 0,
         views: v.views,
         shares: 0,

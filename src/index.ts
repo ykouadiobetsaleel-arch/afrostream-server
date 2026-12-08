@@ -2,7 +2,12 @@ import 'dotenv/config';
 import cors from 'cors';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import fs from 'fs';
+import multer from 'multer';
+import os from 'os';
+import path from 'path';
 import { checkPassword, hashPassword, requireAdmin, requireAuth, signToken, toPublicUser, type AuthRequest } from './auth.js';
+import { cloudinaryConfigured, cloudinaryMockEnabled, formatFromDimensions, uploadVideoToCloudinary } from './cloudinary.js';
 import {
   addBlock,
   addComment,
@@ -88,7 +93,14 @@ import {
  * AfroStream — backend API v1.
  * Accounts, videos, creators, VIP (trial + manual subscriptions), wallet,
  * manual payments, support funds, withdrawals, messages, admin.
- * No paid services, no cloud accounts, no AI: SQLite file + JWT.
+ * No paid services, no AI: SQLite file + JWT.
+ *
+ * Video storage: Cloudinary free tier (no card, 25 credits/month, video
+ * max 100 MB). The free Render plan has no persistent disk, so a video
+ * file must never stay on this server: uploads go to a temp file, then
+ * straight to Cloudinary (signed, server-side — the keys never leave
+ * this server), and the temp file is deleted. Only the Cloudinary URLs
+ * are stored in the database.
  *
  * Payments are MANUAL in v1: the fan pays with Wave / Orange Money /
  * MTN MoMo / Moov Money / Visa / Mastercard / PayPal and sends a proof
@@ -358,6 +370,10 @@ app.get('/home', (_req: Request, res: Response) => {
   res.json({
     premieres: approved.filter((v) => v.access === 'premiere').map(toPublicVideo),
     featured: approved.filter((v) => v.is_featured === 1).map(toPublicVideo),
+    // Toutes les autres vidéos approuvées, les plus récentes d'abord :
+    // sans cette liste, une vidéo gratuite non mise en avant n'apparaissait
+    // nulle part sur l'accueil.
+    recent: approved.filter((v) => v.access !== 'premiere' && v.is_featured !== 1).map(toPublicVideo),
     creators: listCreators(true).map((c) => toPublicCreator(c)),
   });
 });
@@ -509,6 +525,7 @@ app.post('/videos', requireAuth, (req: AuthRequest, res: Response) => {
     status: 'pending',
     poster_url: typeof poster_url === 'string' ? poster_url : null,
     video_url: typeof video_url === 'string' ? video_url : null,
+    cloudinary_public_id: null,
     duration_sec: typeof duration_sec === 'number' && Number.isInteger(duration_sec) && duration_sec >= 0 ? duration_sec : 0,
     views: 0,
     shares: 0,
@@ -518,6 +535,142 @@ app.post('/videos', requireAuth, (req: AuthRequest, res: Response) => {
   createVideo(video);
   const created = findVideoWithMeta(video.id)!;
   res.status(201).json(toPublicVideo(created));
+});
+
+// --- Videos: real upload (file → Cloudinary → pending video) ------------------
+
+// Cloudinary free plan: 100 MB max per video. The file is written to a
+// temp file (never kept on the server — Render free has no persistent
+// disk), then sent to Cloudinary in 6 MB chunks, then deleted.
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+const uploadDir = path.join(os.tmpdir(), 'afrostream-uploads');
+fs.mkdirSync(uploadDir, { recursive: true });
+const videoUpload = multer({
+  storage: multer.diskStorage({
+    destination: uploadDir,
+    filename: (_req, file, cb) => {
+      const safe = file.originalname.replace(/[^A-Za-z0-9._-]/g, '_');
+      cb(null, `${crypto.randomUUID()}-${safe}`);
+    },
+  }),
+  limits: { fileSize: MAX_VIDEO_BYTES, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    // On accepte si le type MIME dit « vidéo » OU si l'extension est une
+    // extension vidéo connue : certains clients (curl, téléphones) envoient
+    // « application/octet-stream » pour un .mp4, et le vrai contrôle est
+    // fait par Cloudinary qui refuse les fichiers non vidéo.
+    const ext = path.extname(file.originalname).toLowerCase();
+    const videoExt = ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v', '.3gp'];
+    if (file.mimetype.startsWith('video/') || videoExt.includes(ext)) cb(null, true);
+    else cb(new Error('not_a_video'));
+  },
+});
+
+/**
+ * Upload a real video file (multipart/form-data, field `video`).
+ * Auth + approved creator required. The video is created with status
+ * `pending`: it only appears on the home page after admin approval
+ * (POST /admin/videos/:id/approve). The creator sees it as "en attente"
+ * in GET /videos/mine.
+ * Body fields: title (required), description, access (free/vip/premiere),
+ * format (16:9/9:16 — only a hint; the real format comes from the
+ * video's dimensions when Cloudinary returns them).
+ */
+app.post('/videos/upload', requireAuth, (req: AuthRequest, res: Response) => {
+  videoUpload.single('video')(req, res, (err: unknown) => {
+    const file = (req as unknown as { file?: Express.Multer.File }).file;
+    const cleanup = () => {
+      if (file) fs.unlink(file.path, () => undefined);
+    };
+    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+      cleanup();
+      res.status(413).json({
+        error: 'video_too_large',
+        message: 'La vidéo est trop lourde (maximum 100 Mo en offre gratuite). Réduis sa durée ou sa qualité et réessaie.',
+      });
+      return;
+    }
+    if (err instanceof Error && err.message === 'not_a_video') {
+      cleanup();
+      res.status(400).json({ error: 'not_a_video', message: 'Le fichier choisi n’est pas une vidéo.' });
+      return;
+    }
+    if (err) {
+      cleanup();
+      console.error('Upload error:', err);
+      res.status(400).json({ error: 'upload_failed', message: 'L’envoi de la vidéo a échoué. Réessaie.' });
+      return;
+    }
+    void (async () => {
+      try {
+        if (!file) {
+          res.status(400).json({ error: 'missing_video', message: 'Choisis un fichier vidéo à envoyer.' });
+          return;
+        }
+        const creator = findCreatorByUserId(req.user!.id);
+        if (!creator) {
+          cleanup();
+          res.status(400).json({ error: 'no_creator_profile', message: 'Crée d’abord un profil créateur (POST /creators/request).' });
+          return;
+        }
+        if (creator.approved !== 1) {
+          cleanup();
+          res.status(403).json({ error: 'creator_not_approved', message: 'Ton compte créateur attend la validation de l’administrateur.' });
+          return;
+        }
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const title = typeof body.title === 'string' ? body.title.trim() : '';
+        if (!title) {
+          cleanup();
+          res.status(400).json({ error: 'invalid_title', message: 'Un titre est nécessaire.' });
+          return;
+        }
+        const access = body.access === 'vip' || body.access === 'premiere' ? body.access : 'free';
+        if (!cloudinaryConfigured() && !cloudinaryMockEnabled()) {
+          cleanup();
+          res.status(503).json({
+            error: 'video_storage_not_configured',
+            message: 'Le stockage vidéo n’est pas encore configuré sur le serveur. L’administrateur doit ajouter les clés Cloudinary.',
+          });
+          return;
+        }
+        const videoId = crypto.randomUUID();
+        const uploaded = await uploadVideoToCloudinary(file.path, videoId);
+        // The real format comes from the video's dimensions; the app's
+        // hint is only used when Cloudinary gives no dimensions (mock).
+        const detected = formatFromDimensions(uploaded.width, uploaded.height);
+        const hinted = body.format === '9:16' ? '9:16' : '16:9';
+        const now = new Date().toISOString();
+        const video = {
+          id: videoId,
+          creator_id: creator.id,
+          title,
+          description: typeof body.description === 'string' ? body.description : null,
+          format: detected ?? hinted,
+          access,
+          status: 'pending',
+          poster_url: uploaded.thumbnailUrl,
+          video_url: uploaded.secureUrl,
+          cloudinary_public_id: uploaded.publicId,
+          duration_sec: uploaded.durationSec,
+          views: 0,
+          shares: 0,
+          is_featured: 0,
+          created_at: now,
+        };
+        createVideo(video);
+        cleanup();
+        res.status(201).json(toPublicVideo(findVideoWithMeta(videoId)!));
+      } catch (e) {
+        cleanup();
+        console.error('Cloudinary upload failed:', e);
+        res.status(502).json({
+          error: 'video_upload_failed',
+          message: 'La vidéo n’a pas pu être envoyée au stockage. Vérifie ta connexion et réessaie.',
+        });
+      }
+    })();
+  });
 });
 
 // --- Creators ---------------------------------------------------------------------
