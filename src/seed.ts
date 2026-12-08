@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { countUsers, createCreator, createUser, addFollow, addLike, createVideo } from './db';
+import { countUsers, createCreator, createUser, addFollow, addLike, createVideo } from './db.js';
 
 /**
  * Seed data — runs once, inside initDb, only when the users table is empty.

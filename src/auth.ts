@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import type { NextFunction, Request, Response } from 'express';
-import { findUserById, hasActiveVip, type UserRow } from './db';
+import { findUserById, hasActiveVip, type UserRow } from './db.js';
 
 /**
  * Auth: passwords are hashed with bcrypt (never stored in clear text).

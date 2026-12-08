@@ -2,7 +2,7 @@ import 'dotenv/config';
 import cors from 'cors';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { checkPassword, hashPassword, requireAdmin, requireAuth, signToken, toPublicUser, type AuthRequest } from './auth';
+import { checkPassword, hashPassword, requireAdmin, requireAuth, signToken, toPublicUser, type AuthRequest } from './auth.js';
 import {
   addBlock,
   addComment,
@@ -82,7 +82,7 @@ import {
   ELIGIBILITY_MIN_VIDEOS,
   type CreatorRow,
   type VideoWithMeta,
-} from './db';
+} from './db.js';
 
 /**
  * AfroStream — backend API v1.

@@ -303,7 +303,7 @@ export async function initDb(): Promise<void> {
   );
   persist();
   // Seed content the first time the database is created (users table empty).
-  const { seedIfEmpty } = await import('./seed');
+  const { seedIfEmpty } = await import('./seed.js');
   await seedIfEmpty();
   persist();
 }
