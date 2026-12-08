@@ -1,0 +1,25 @@
+# Render Blueprint for the AfroStream server.
+# NOT deployed yet — deploy only when the owner says so.
+# Deploy: push this repo to GitHub, connect it in Render, "New + > Blueprint".
+# Free plan: 750 h/month (one service 24/7 = ~744 h), 512 MB, no card.
+# Free services sleep after 15 min without traffic — keep it awake with a
+# free UptimeRobot monitor pinging /health every 5 minutes.
+# NOTE: the free tier has NO persistent disk: data/app.db (accounts, videos,
+# payments) is lost on every deploy/restart. A real database comes at launch.
+services:
+  - type: web
+    name: afrostream-server
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DB_PATH
+        value: ./data/app.db
+    healthCheckPath: /health
